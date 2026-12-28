@@ -225,6 +225,7 @@ pub enum Act {
     Town(Town),
     Set(Change),
     Autostart(bool),
+    AdminAutostart(bool),
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,
@@ -434,6 +435,7 @@ pub struct State {
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    pub admin_autostart: bool,
 }
 
 impl State {
@@ -514,6 +516,7 @@ impl State {
             main: 0,
             claude_ready: false,
             autostart: false,
+            admin_autostart: false,
         }
     }
     pub fn today(&self) -> Date {

@@ -283,6 +283,7 @@ impl App {
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
+        st.admin_autostart = crate::install::admin_autostart();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
@@ -1773,6 +1774,7 @@ impl App {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
+                self.st.admin_autostart = crate::install::admin_autostart();
                 self.st.claude_ready = crate::install::claude_ready();
             }
             _ => {}
