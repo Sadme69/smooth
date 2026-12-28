@@ -451,6 +451,38 @@ fn is_shell_overlay(class: &str, exe: &str) -> bool {
         || name.eq_ignore_ascii_case("ShellExperienceHost")
 }
 
+fn is_start_menu_exe(exe: &str) -> bool {
+    file_stem(exe).eq_ignore_ascii_case("StartMenuExperienceHost")
+}
+
+/// Whether `h` belongs to the native Windows Start menu (`StartMenuExperienceHost`).
+pub fn start_menu(h: isize) -> bool {
+    if h == 0 {
+        return false;
+    }
+    unsafe {
+        let w = hwnd(h);
+        let mut p = 0;
+        GetWindowThreadProcessId(w, Some(&mut p));
+        if p == 0 || p == GetCurrentProcessId() {
+            return false;
+        }
+        if class(w) == "ApplicationFrameWindow" {
+            if let Ok(inner) = FindWindowExW(Some(w), None, w!("Windows.UI.Core.CoreWindow"), None) {
+                GetWindowThreadProcessId(inner, Some(&mut p));
+            }
+        }
+        let exe = process_path(p).unwrap_or_default();
+        is_start_menu_exe(&exe)
+    }
+}
+
+/// Whether Windows reports that its native Start menu / launcher is currently visible.
+pub fn start_menu_open() -> bool {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    unsafe { CoCreateInstance::<_, IAppVisibility>(&AppVisibility, None, CLSCTX_INPROC_SERVER).and_then(|v| v.IsLauncherVisible()).is_ok_and(|b| b.as_bool()) }
+}
+
 /// Whether `h` belongs to a native Windows shell overlay (Start menu, Search, Task View, etc.).
 pub fn shell_overlay(h: isize) -> bool {
     if h == 0 {
