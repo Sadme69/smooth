@@ -83,6 +83,8 @@ pub enum Tick {
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
     TrayMenu,
+    /// Wait for the native Windows Start menu to close before opening Smooth's Start menu.
+    ReplaceStart,
 }
 
 struct TrayMenu {
@@ -233,6 +235,10 @@ pub struct App {
     memory: Memory,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
+    /// When Key::Win last closed Smooth's Start menu, so a trailing Windows Start popup is closed instead of reopened.
+    pub start_closed_at: Option<Instant>,
+    /// Remaining retry ticks while waiting for the native Windows Start menu to close before opening Smooth's.
+    replace_start: u8,
     quit: bool,
 }
 
@@ -330,6 +336,8 @@ impl App {
             apps_again: vec![],
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
+            start_closed_at: None,
+            replace_start: 0,
             quit: false,
         };
         a.tidy();
@@ -714,6 +722,7 @@ impl App {
                 }
             }
             Tick::TrayMenu => self.tray_foreground(true),
+            Tick::ReplaceStart => self.replace_start_tick(),
         }
     }
 
@@ -984,6 +993,7 @@ impl App {
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
                 self.tray_foreground(false);
+                self.maybe_replace_start();
                 if self.game {
                     self.after(Tick::Windows, 40);
                 }
@@ -1220,6 +1230,10 @@ impl App {
         let main = self.screens.first().map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
         jobs::wallpaper(&self.link, main, v);
     }
+    pub fn set_wallpaper(&self, path: String) {
+        let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
+        jobs::set_wallpaper(&self.link, path, v);
+    }
 
     fn monitors(&self) -> Vec<util::Monitor> {
         let all = util::monitors();
@@ -1304,6 +1318,44 @@ impl App {
         if keys::VOLUME.load(Relaxed) && !self.game {
             wins::hide_bubble(self.bubble.0);
             self.volume_shown();
+        }
+    }
+    /// When an elevated game or app prevents our keyboard hook from seeing Win/Ctrl+Esc,
+    /// Windows opens its own Start menu. Close it and show Smooth's Start menu in its place.
+    fn maybe_replace_start(&mut self) {
+        if self.run.trial || self.run.hands_off || !self.st.cfg.general.win_key {
+            return;
+        }
+        let front = wins::foreground();
+        if !wins::start_menu(front) || !wins::start_menu_open() {
+            return;
+        }
+        taskbar::close_start_menu();
+        if self.start_closed_at.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+            self.start_closed_at = None;
+            self.replace_start = 0;
+            return;
+        }
+        if self.panel() != Some(&What::Start) {
+            self.replace_start = 6;
+            self.after(Tick::ReplaceStart, 30);
+        }
+    }
+    fn replace_start_tick(&mut self) {
+        if self.replace_start == 0 || self.run.trial || self.run.hands_off || !self.st.cfg.general.win_key {
+            self.replace_start = 0;
+            return;
+        }
+        if wins::start_menu_open() {
+            self.replace_start -= 1;
+            if self.replace_start > 0 {
+                self.after(Tick::ReplaceStart, 25);
+            }
+            return;
+        }
+        self.replace_start = 0;
+        if self.panel() != Some(&What::Start) {
+            self.open(What::Start, Some(self.here()), None);
         }
     }
     fn take_keys(&self) {

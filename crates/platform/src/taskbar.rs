@@ -50,6 +50,14 @@ fn command(bar: HWND, id: usize) -> bool {
 pub fn toggle_desktop() -> bool {
     explorer_bars().first().is_some_and(|b| command(*b, SHOW_DESKTOP))
 }
+/// Close the native Windows Start menu if Windows reports it is currently open.
+pub fn close_start_menu() -> bool {
+    if !crate::wins::start_menu_open() {
+        return false;
+    }
+    let Some(bar) = explorer_bars().first().copied() else { return false };
+    unsafe { PostMessageW(Some(bar), WM_SYSCOMMAND, WPARAM(SC_TASKLIST as usize), LPARAM(0)).is_ok() }
+}
 /// Open the window that runs a command, and bring it to the front. Waits for it, so not for the interface.
 pub fn run_dialog() -> bool {
     let Some(bar) = explorer_bars().first().copied() else { return false };
