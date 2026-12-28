@@ -1041,13 +1041,7 @@ impl App {
             }
         };
         match k {
-            Key::Win => {
-                let closing_start = self.panel() == Some(&What::Start) && !self.soft;
-                toggle(self, What::Start, true);
-                if closing_start && self.shown.panel.is_none() {
-                    self.start_closed_at = Some(Instant::now());
-                }
-            }
+            Key::Win => toggle(self, What::Start, true),
             Key::Search => toggle(self, What::Start, false),
             Key::Clips => toggle(self, What::Clips, false),
             Key::Sound => toggle(self, What::Quick(Quick::Sound), false),

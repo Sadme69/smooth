@@ -43,20 +43,22 @@ pub fn explorer_bars() -> Vec<HWND> {
 const RUN: usize = 401;
 const SHOW_DESKTOP: usize = 407;
 
+const SC_TASKLIST: usize = 0xF130;
+
+/// Close Windows Start if it is open. Posting SC_TASKLIST to Explorer's taskbar toggles it.
+pub fn close_windows_start() -> bool {
+    if !crate::wins::start_open_any() {
+        return false;
+    }
+    explorer_bars().first().is_some_and(|bar| unsafe { PostMessageW(Some(*bar), WM_SYSCOMMAND, WPARAM(SC_TASKLIST), LPARAM(0)).is_ok() })
+}
+
 fn command(bar: HWND, id: usize) -> bool {
     unsafe { PostMessageW(Some(bar), WM_COMMAND, WPARAM(id), LPARAM(0)).is_ok() }
 }
 /// Hide all windows, or bring back those that were hidden. Explorer keeps track of them.
 pub fn toggle_desktop() -> bool {
     explorer_bars().first().is_some_and(|b| command(*b, SHOW_DESKTOP))
-}
-/// Close the native Windows Start menu if Windows reports it is currently open.
-pub fn close_start_menu() -> bool {
-    if !crate::wins::start_menu_open() {
-        return false;
-    }
-    let Some(bar) = explorer_bars().first().copied() else { return false };
-    unsafe { PostMessageW(Some(bar), WM_SYSCOMMAND, WPARAM(SC_TASKLIST as usize), LPARAM(0)).is_ok() }
 }
 /// Open the window that runs a command, and bring it to the front. Waits for it, so not for the interface.
 pub fn run_dialog() -> bool {

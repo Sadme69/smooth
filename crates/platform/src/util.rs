@@ -301,44 +301,92 @@ pub fn reveal(path: &str) {
     run("explorer.exe", &format!("/select,\"{path}\""), false);
 }
 
-/// Bring a window to the front and give it the keyboard.
-pub fn foreground(w: HWND) {
+/// Grant this process the right to bring a window to the foreground.
+/// When an elevated application or game is in the background, Windows refuses `SetForegroundWindow`.
+/// Registering an unassigned hotkey and simulating its press via `SendInput` causes Windows to transfer
+/// foreground permission to our thread.
+pub fn allow_foreground() {
+    const UNASSIGNED: VIRTUAL_KEY = VIRTUAL_KEY(0x97);
+    const HOTKEY_ID: i32 = 0x534d; // "SM"
     unsafe {
-        // Windows grants the right to do so to whoever sent the last input. While some games run it takes no input from
-        // programs; then a temporary hotkey or the way Alt+Tab goes can still bring us forward.
-        let nothing = [INPUT { r#type: INPUT_MOUSE, ..Default::default() }];
-        if SendInput(&nothing, size_of::<INPUT>() as i32) == 1 && SetForegroundWindow(w).as_bool() {
-            return;
+        if RegisterHotKey(None, HOTKEY_ID, MOD_NOREPEAT, UNASSIGNED.0 as u32).is_ok() {
+            let inputs = [
+                INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: UNASSIGNED, dwFlags: Default::default(), dwExtraInfo: crate::keys::OURS, ..Default::default() } } },
+                INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: UNASSIGNED, dwFlags: KEYEVENTF_KEYUP, dwExtraInfo: crate::keys::OURS, ..Default::default() } } },
+            ];
+            SendInput(&inputs, size_of::<INPUT>() as i32);
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE).as_bool() {}
+            let _ = UnregisterHotKey(None, HOTKEY_ID);
         }
-        if hotkey_foreground(w) {
-            return;
+    }
+}
+
+/// Take foreground rights by attaching our input queue to the current foreground thread.
+/// Unlike `SendInput`, this is not blocked by kernel anti-cheat drivers (e.g. HoYoKProtect, ACE)
+/// when a medium-integrity shell window such as Windows Start holds focus.
+unsafe fn attach_foreground(w: HWND) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg == w {
+            return true;
+        }
+        let fg_tid = GetWindowThreadProcessId(fg, None);
+        let our_tid = GetCurrentThreadId();
+        if fg_tid != 0 && fg_tid != our_tid {
+            let attached = AttachThreadInput(our_tid, fg_tid, true).as_bool();
+            let ok = SetForegroundWindow(w).as_bool();
+            let _ = BringWindowToTop(w);
+            if attached {
+                let _ = AttachThreadInput(our_tid, fg_tid, false);
+            }
+            return ok;
+        }
+        SetForegroundWindow(w).as_bool()
+    }
+}
+
+/// Use `SwitchToThisWindow` (the Alt+Tab path) to take foreground without `SendInput` or `AttachThreadInput`.
+/// Our own overlay input window carries `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, which causes `SwitchToThisWindow`
+/// to skip it; temporarily clearing those styles lets Windows activate it even when kernel anti-cheat blocks
+/// `SendInput` and AppContainer Start blocks `AttachThreadInput`.
+unsafe fn switch_foreground(w: HWND) {
+    unsafe {
+        let mut p = 0;
+        GetWindowThreadProcessId(w, Some(&mut p));
+        if p == GetCurrentProcessId() {
+            let ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+            let skip = (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize;
+            if ex & skip != 0 {
+                SetWindowLongPtrW(w, GWL_EXSTYLE, ex & !skip);
+                let _ = ShowWindow(w, SW_SHOW);
+                SwitchToThisWindow(w, true);
+                let _ = SetForegroundWindow(w);
+                let _ = BringWindowToTop(w);
+                SetWindowLongPtrW(w, GWL_EXSTYLE, ex);
+                return;
+            }
         }
         SwitchToThisWindow(w, true);
     }
 }
 
-/// Ask Windows for foreground rights by triggering a temporary hotkey on an unassigned key.
-/// Works even when an elevated window is behind a just-closed system overlay.
-unsafe fn hotkey_foreground(w: HWND) -> bool {
-    const ID: i32 = 0x534d;
-    const VK: u32 = 0x97;
-    const OURS: usize = 0x534d_4f4f;
+/// Bring a window to the front and give it the keyboard.
+pub fn foreground(w: HWND) {
     unsafe {
-        let mut mods = MOD_NOREPEAT;
-        if GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 {
-            mods |= MOD_CONTROL;
+        // Windows grants the right to do so to whoever sent the last input. While some games run it takes no input from
+        // programs; then attaching to the foreground thread, a temporary hotkey, or Alt+Tab can still bring us forward.
+        let nothing = [INPUT { r#type: INPUT_MOUSE, ..Default::default() }];
+        if SendInput(&nothing, size_of::<INPUT>() as i32) == 1 && SetForegroundWindow(w).as_bool() {
+            return;
         }
-        if RegisterHotKey(Some(w), ID, mods, VK).is_err() {
-            return false;
+        if attach_foreground(w) {
+            return;
         }
-        let key = |up: bool| INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(VK as u16), dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, dwExtraInfo: OURS, ..Default::default() } },
-        };
-        let _ = SendInput(&[key(false), key(true)], size_of::<INPUT>() as i32);
-        let ok = SetForegroundWindow(w).as_bool();
-        let _ = UnregisterHotKey(Some(w), ID);
-        ok
+        allow_foreground();
+        if !SetForegroundWindow(w).as_bool() {
+            switch_foreground(w);
+        }
     }
 }
 
