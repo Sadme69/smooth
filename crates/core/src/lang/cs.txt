@@ -552,3 +552,5 @@ km/h = km/h
 10 s = 10 s
 20 s = 20 s
 Auto = Auto
+Starts elevated at sign-in so Win works in anti-cheat games = Spouští se se zvýšenými oprávněními při přihlášení, aby Win fungoval ve hrách s anti-cheatem
+Could not create the elevated startup task = Nepodařilo se vytvořit úlohu pro spuštění se zvýšenými oprávněními

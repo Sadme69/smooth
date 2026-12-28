@@ -554,3 +554,5 @@ km/h = km/h
 10 s = 10 秒
 20 s = 20 秒
 Auto = 自动
+Starts elevated at sign-in so Win works in anti-cheat games = 登录时以管理员权限启动，使 Win 键在反作弊游戏中正常工作
+Could not create the elevated startup task = 无法创建管理员启动任务

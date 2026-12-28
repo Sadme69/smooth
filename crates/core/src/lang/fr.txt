@@ -552,3 +552,5 @@ km/h = km/h
 10 s = 10 s
 20 s = 20 s
 Auto = Auto
+Starts elevated at sign-in so Win works in anti-cheat games = Se lance en administrateur à la connexion pour que Win fonctionne dans les jeux anti-triche
+Could not create the elevated startup task = Impossible de créer la tâche de démarrage élevé

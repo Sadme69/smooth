@@ -27,12 +27,12 @@ struct Raw<'a> {
     place: String,
     /// By the clocks of its zone. The other times are local seconds.
     start: Option<(i64, bool, Option<&'a Zone>)>,
-    end: Option<i64>,
+    end: Option<(i64, bool, Option<&'a Zone>)>,
     length: Option<i64>,
     rule: String,
     skip: Vec<i64>,
-    /// Further days besides those of the rule.
-    more: Vec<i64>,
+    /// Further days besides those of the rule, in the clocks of their zone.
+    more: Vec<(i64, Option<&'a Zone>)>,
     recurrence_id: Option<i64>,
     uid: String,
     cancelled: bool,
@@ -216,12 +216,12 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
             "SUMMARY" => r.title = unescape(val).chars().take(TITLE).collect(),
             "LOCATION" => r.place = unescape(val).chars().take(PLACE).collect(),
             "DTSTART" => r.start = read(params, val),
-            "DTEND" => r.end = local(params, val),
+            "DTEND" => r.end = read(params, val),
             "DURATION" => r.length = length(val),
             "RRULE" => r.rule = val.to_string(),
             "EXDATE" => r.skip.extend(val.split(',').filter_map(|v| local(params, v))),
             // It can be a time with a length. The length of the event has to do.
-            "RDATE" => r.more.extend(val.split(',').filter_map(|v| local(params, v.split('/').next()?))),
+            "RDATE" => r.more.extend(val.split(',').filter_map(|v| read(params, v.split('/').next()?).map(|(t, _, z)| (t, z)))),
             "RECURRENCE-ID" => r.recurrence_id = local(params, val),
             "UID" => r.uid = val.to_string(),
             "STATUS" => r.cancelled = val.eq_ignore_ascii_case("CANCELLED"),
@@ -237,25 +237,44 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
             continue;
         }
         let start = here(first, zone);
-        let len = (r.end.or(r.length.map(|l| start + l)).unwrap_or(start + if all_day { DAY } else { 0 }) - start).max(0);
-        let mut starts = vec![];
+        let len = match r.end {
+            Some((et, _, ez)) => (here(et, ez) - start).max(0),
+            None => r.length.unwrap_or(if all_day { DAY } else { 0 }).max(0),
+        };
+        // Real elapsed duration in UTC seconds for zoned/UTC events so occurrences spanning a local DST
+        // transition keep their true duration instead of adding the first day's local wall-clock delta.
+        let utc_len = match (zone, r.end) {
+            (Some(sz), Some((et, _, Some(ez)))) => (ez.utc(et) - sz.utc(first)).max(0),
+            _ => r.length.unwrap_or(len).max(0),
+        };
+        let end_for = |t: i64, z: Option<&Zone>, s: i64| match z {
+            Some(z) => to_local(z.utc(t) + utc_len),
+            None => s + len,
+        };
+        let mut starts: Vec<(i64, i64)> = vec![];
         if r.rule.is_empty() || r.recurrence_id.is_some() {
-            starts.push(start);
+            starts.push((start, end_for(first, zone, start)));
         } else {
             // It repeats by the clocks of its zone. Those here may change on another day, so each one is translated by itself.
-            repeat(&r.rule, first, lo - len - APART, hi + APART, &|u| zone.map_or_else(|| to_local(u), |z| z.clock(u)), &mut steps, &mut |t| starts.push(here(t, zone)));
+            repeat(&r.rule, first, lo - len.max(utc_len) - APART, hi + APART, &|u| zone.map_or_else(|| to_local(u), |z| z.clock(u)), &mut steps, &mut |t| {
+                let s = here(t, zone);
+                starts.push((s, end_for(t, zone, s)));
+            });
         }
-        starts.extend(&r.more);
-        starts.sort();
-        starts.dedup();
+        for &(t, z) in &r.more {
+            let s = here(t, z);
+            starts.push((s, end_for(t, z, s)));
+        }
+        starts.sort_by_key(|x| x.0);
+        starts.dedup_by_key(|x| x.0);
         let skip: HashSet<i64> = r.skip.iter().copied().collect();
-        for s in starts {
+        for (s, e) in starts {
             let gone = skip.contains(&s) || r.recurrence_id.is_none() && moved.contains(&(r.uid.as_str(), s));
-            if !gone && s < hi && (s + len > lo || s >= lo) {
+            if !gone && s < hi && (e > lo || s >= lo) {
                 if out.len() == EVENTS {
                     break;
                 }
-                out.push(Event { title: r.title.clone(), place: r.place.clone(), start: s, end: s + len, all_day });
+                out.push(Event { title: r.title.clone(), place: r.place.clone(), start: s, end: e, all_day });
             }
         }
     }
@@ -594,6 +613,26 @@ mod tests {
         for bad in ["P1M", "PT", "P", "-PT1H", "PT1H5", "PTXH"] {
             assert_eq!(len(&format!("DTSTART:20261222T090000\r\nDURATION:{bad}")), [0], "{bad}");
         }
+    }
+    #[test]
+    fn recurring_utc_dtend_across_dst() {
+        // Spring forward: UTC+1 -> UTC+2 at 01:00 UTC on 2026-03-29.
+        let spring_cut = Date::new(2026, 3, 29).days() * DAY + 3600;
+        let to_local_spring = |u: i64| u + if u < spring_cut { 3600 } else { 7200 };
+        let ics = "BEGIN:VEVENT\nSUMMARY:x\nDTSTART:20260328T003000Z\nDTEND:20260328T013000Z\nRRULE:FREQ=DAILY;COUNT=3\nEND:VEVENT";
+        let got = events(ics, Date::new(2026, 3, 28), Date::new(2026, 3, 31), &to_local_spring);
+        let standalone = events("BEGIN:VEVENT\nSUMMARY:x\nDTSTART:20260329T003000Z\nDTEND:20260329T013000Z\nEND:VEVENT", Date::new(2026, 3, 29), Date::new(2026, 3, 30), &to_local_spring);
+        assert_eq!(got.len(), 3);
+        assert_eq!((got[1].start, got[1].end), (standalone[0].start, standalone[0].end));
+
+        // Fall back: UTC+2 -> UTC+1 at 01:00 UTC on 2026-10-25.
+        let fall_cut = Date::new(2026, 10, 25).days() * DAY + 3600;
+        let to_local_fall = |u: i64| u + if u < fall_cut { 7200 } else { 3600 };
+        let ics = "BEGIN:VEVENT\nSUMMARY:x\nDTSTART:20261024T003000Z\nDTEND:20261024T013000Z\nRRULE:FREQ=DAILY;COUNT=3\nEND:VEVENT";
+        let got = events(ics, Date::new(2026, 10, 24), Date::new(2026, 10, 27), &to_local_fall);
+        let standalone = events("BEGIN:VEVENT\nSUMMARY:x\nDTSTART:20261025T003000Z\nDTEND:20261025T013000Z\nEND:VEVENT", Date::new(2026, 10, 25), Date::new(2026, 10, 26), &to_local_fall);
+        assert_eq!(got.len(), 3);
+        assert_eq!((got[1].start, got[1].end), (standalone[0].start, standalone[0].end));
     }
     #[test]
     fn garbage_is_harmless() {

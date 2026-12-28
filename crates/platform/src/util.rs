@@ -248,9 +248,48 @@ pub fn open(target: &str) -> bool {
 }
 pub fn run(target: &str, args: &str, admin: bool) -> bool {
     let dir = std::path::Path::new(target).parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    if !admin && is_elevated() && run_unelevated(target, args, &dir) {
+        return true;
+    }
     unsafe {
         let r = ShellExecuteW(None, if admin { w!("runas") } else { w!("open") }, &HSTRING::from(target), &HSTRING::from(args), &HSTRING::from(dir), SW_SHOWNORMAL);
         r.0 as isize > 32
+    }
+}
+/// Whether the current process is running with an elevated (administrator) token.
+fn is_elevated() -> bool {
+    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        let ok = GetTokenInformation(token, TokenElevation, Some(&mut elev as *mut _ as *mut _), size_of::<TOKEN_ELEVATION>() as u32, &mut len).is_ok();
+        let _ = CloseHandle(token);
+        ok && elev.TokenIsElevated != 0
+    }
+}
+/// Broker a launch through the medium-integrity desktop shell (`explorer.exe`) so apps started
+/// from an elevated Smooth process do not inherit administrator privileges.
+fn run_unelevated(target: &str, args: &str, dir: &str) -> bool {
+    use windows::Win32::System::Com::IServiceProvider;
+    use windows::Win32::System::Variant::VARIANT;
+    unsafe {
+        let Ok(windows): Result<IShellWindows> = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER) else { return false };
+        let mut hwnd = 0i32;
+        let loc = VARIANT::from(CSIDL_DESKTOP as i32);
+        let empty = VARIANT::default();
+        let Ok(disp) = windows.FindWindowSW(&loc, &empty, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH) else { return false };
+        let Ok(sp) = disp.cast::<IServiceProvider>() else { return false };
+        let Ok(browser) = sp.QueryService::<IShellBrowser>(&SID_STopLevelBrowser) else { return false };
+        let Ok(view) = browser.QueryActiveShellView() else { return false };
+        let Ok(bg) = view.GetItemObject::<IDispatch>(SVGIO_BACKGROUND) else { return false };
+        let Ok(folder) = bg.cast::<IShellFolderViewDual>() else { return false };
+        let Ok(app) = folder.Application() else { return false };
+        let Ok(shell) = app.cast::<IShellDispatch2>() else { return false };
+        shell.ShellExecute(&BSTR::from(target), &VARIANT::from(BSTR::from(args)), &VARIANT::from(BSTR::from(dir)), &VARIANT::from(BSTR::from("open")), &VARIANT::from(SW_SHOWNORMAL.0)).is_ok()
     }
 }
 /// Open a file with the program that changes such files.
@@ -262,16 +301,91 @@ pub fn reveal(path: &str) {
     run("explorer.exe", &format!("/select,\"{path}\""), false);
 }
 
+/// Grant this process the right to bring a window to the foreground.
+/// When an elevated application or game is in the background, Windows refuses `SetForegroundWindow`.
+/// Registering an unassigned hotkey and simulating its press via `SendInput` causes Windows to transfer
+/// foreground permission to our thread.
+pub fn allow_foreground() {
+    const UNASSIGNED: VIRTUAL_KEY = VIRTUAL_KEY(0x97);
+    const HOTKEY_ID: i32 = 0x534d; // "SM"
+    unsafe {
+        if RegisterHotKey(None, HOTKEY_ID, MOD_NOREPEAT, UNASSIGNED.0 as u32).is_ok() {
+            let inputs = [
+                INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: UNASSIGNED, dwFlags: Default::default(), dwExtraInfo: crate::keys::OURS, ..Default::default() } } },
+                INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: UNASSIGNED, dwFlags: KEYEVENTF_KEYUP, dwExtraInfo: crate::keys::OURS, ..Default::default() } } },
+            ];
+            SendInput(&inputs, size_of::<INPUT>() as i32);
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE).as_bool() {}
+            let _ = UnregisterHotKey(None, HOTKEY_ID);
+        }
+    }
+}
+
+/// Take foreground rights by attaching our input queue to the current foreground thread.
+/// Unlike `SendInput`, this is not blocked by kernel anti-cheat drivers (e.g. HoYoKProtect, ACE)
+/// when a medium-integrity shell window such as Windows Start holds focus.
+unsafe fn attach_foreground(w: HWND) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg == w {
+            return true;
+        }
+        let fg_tid = GetWindowThreadProcessId(fg, None);
+        let our_tid = GetCurrentThreadId();
+        if fg_tid != 0 && fg_tid != our_tid {
+            let attached = AttachThreadInput(our_tid, fg_tid, true).as_bool();
+            let ok = SetForegroundWindow(w).as_bool();
+            let _ = BringWindowToTop(w);
+            if attached {
+                let _ = AttachThreadInput(our_tid, fg_tid, false);
+            }
+            return ok;
+        }
+        SetForegroundWindow(w).as_bool()
+    }
+}
+
+/// Use `SwitchToThisWindow` (the Alt+Tab path) to take foreground without `SendInput` or `AttachThreadInput`.
+/// Our own overlay input window carries `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, which causes `SwitchToThisWindow`
+/// to skip it; temporarily clearing those styles lets Windows activate it even when kernel anti-cheat blocks
+/// `SendInput` and AppContainer Start blocks `AttachThreadInput`.
+unsafe fn switch_foreground(w: HWND) {
+    unsafe {
+        let mut p = 0;
+        GetWindowThreadProcessId(w, Some(&mut p));
+        if p == GetCurrentProcessId() {
+            let ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+            let skip = (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize;
+            if ex & skip != 0 {
+                SetWindowLongPtrW(w, GWL_EXSTYLE, ex & !skip);
+                let _ = ShowWindow(w, SW_SHOW);
+                SwitchToThisWindow(w, true);
+                let _ = SetForegroundWindow(w);
+                let _ = BringWindowToTop(w);
+                SetWindowLongPtrW(w, GWL_EXSTYLE, ex);
+                return;
+            }
+        }
+        SwitchToThisWindow(w, true);
+    }
+}
+
 /// Bring a window to the front and give it the keyboard.
 pub fn foreground(w: HWND) {
     unsafe {
         // Windows grants the right to do so to whoever sent the last input. While some games run it takes no input from
-        // programs; then only the way Alt+Tab goes is open.
+        // programs; then attaching to the foreground thread, a temporary hotkey, or Alt+Tab can still bring us forward.
         let nothing = [INPUT { r#type: INPUT_MOUSE, ..Default::default() }];
-        if SendInput(&nothing, size_of::<INPUT>() as i32) == 1 {
-            let _ = SetForegroundWindow(w);
-        } else {
-            SwitchToThisWindow(w, true);
+        if SendInput(&nothing, size_of::<INPUT>() as i32) == 1 && SetForegroundWindow(w).as_bool() {
+            return;
+        }
+        if attach_foreground(w) {
+            return;
+        }
+        allow_foreground();
+        if !SetForegroundWindow(w).as_bool() {
+            switch_foreground(w);
         }
     }
 }

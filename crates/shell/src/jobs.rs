@@ -510,8 +510,11 @@ fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
     })
 }
 
+static WALLPAPER_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
 pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>) {
+    let seq = WALLPAPER_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let link = link.clone();
     thread("wallpaper", move || {
         let small = os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), 320, 180);
@@ -524,7 +527,34 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
                 (id, p)
             })
             .collect();
-        link.send(Msg::Wallpaper(small, accent, blurred));
+        if WALLPAPER_SEQ.load(std::sync::atomic::Ordering::Relaxed) == seq {
+            link.send(Msg::Wallpaper(small, accent, blurred));
+        }
+    });
+}
+
+/// Apply `path` as the desktop wallpaper and immediately refresh the pill and glass previews from it.
+pub fn set_wallpaper(link: &Link, path: String, screens: Vec<(isize, i32, i32, i32, i32)>) {
+    let seq = WALLPAPER_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let link = link.clone();
+    thread("set wallpaper", move || {
+        if !os::wallpaper::set(&path) {
+            return;
+        }
+        let pic = os::wallpaper::Picture::File(path);
+        let small = os::wallpaper::pixels(&pic, 320, 180);
+        let accent = smooth_core::color::accent(&small.rgba());
+        let blurred = screens
+            .into_iter()
+            .map(|(id, _x, _y, w, h)| {
+                let mut p = os::wallpaper::pixels(&pic, (w / 8).max(1) as u32, (h / 8).max(1) as u32);
+                p.blur(9);
+                (id, p)
+            })
+            .collect();
+        if WALLPAPER_SEQ.load(std::sync::atomic::Ordering::Relaxed) == seq {
+            link.send(Msg::Wallpaper(small, accent, blurred));
+        }
     });
 }
 
