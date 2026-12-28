@@ -1243,6 +1243,10 @@ impl App {
         let main = self.screens.first().map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
         jobs::wallpaper(&self.link, main, v);
     }
+    pub fn set_wallpaper(&self, path: String) {
+        let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
+        jobs::set_wallpaper(&self.link, path, v);
+    }
 
     fn monitors(&self) -> Vec<util::Monitor> {
         let all = util::monitors();

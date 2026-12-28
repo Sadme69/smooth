@@ -248,9 +248,48 @@ pub fn open(target: &str) -> bool {
 }
 pub fn run(target: &str, args: &str, admin: bool) -> bool {
     let dir = std::path::Path::new(target).parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    if !admin && is_elevated() && run_unelevated(target, args, &dir) {
+        return true;
+    }
     unsafe {
         let r = ShellExecuteW(None, if admin { w!("runas") } else { w!("open") }, &HSTRING::from(target), &HSTRING::from(args), &HSTRING::from(dir), SW_SHOWNORMAL);
         r.0 as isize > 32
+    }
+}
+/// Whether the current process is running with an elevated (administrator) token.
+fn is_elevated() -> bool {
+    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        let ok = GetTokenInformation(token, TokenElevation, Some(&mut elev as *mut _ as *mut _), size_of::<TOKEN_ELEVATION>() as u32, &mut len).is_ok();
+        let _ = CloseHandle(token);
+        ok && elev.TokenIsElevated != 0
+    }
+}
+/// Broker a launch through the medium-integrity desktop shell (`explorer.exe`) so apps started
+/// from an elevated Smooth process do not inherit administrator privileges.
+fn run_unelevated(target: &str, args: &str, dir: &str) -> bool {
+    use windows::Win32::System::Com::IServiceProvider;
+    use windows::Win32::System::Variant::VARIANT;
+    unsafe {
+        let Ok(windows): Result<IShellWindows> = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER) else { return false };
+        let mut hwnd = 0i32;
+        let loc = VARIANT::from(CSIDL_DESKTOP as i32);
+        let empty = VARIANT::default();
+        let Ok(disp) = windows.FindWindowSW(&loc, &empty, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH) else { return false };
+        let Ok(sp) = disp.cast::<IServiceProvider>() else { return false };
+        let Ok(browser) = sp.QueryService::<IShellBrowser>(&SID_STopLevelBrowser) else { return false };
+        let Ok(view) = browser.QueryActiveShellView() else { return false };
+        let Ok(bg) = view.GetItemObject::<IDispatch>(SVGIO_BACKGROUND) else { return false };
+        let Ok(folder) = bg.cast::<IShellFolderViewDual>() else { return false };
+        let Ok(app) = folder.Application() else { return false };
+        let Ok(shell) = app.cast::<IShellDispatch2>() else { return false };
+        shell.ShellExecute(&BSTR::from(target), &VARIANT::from(BSTR::from(args)), &VARIANT::from(BSTR::from(dir)), &VARIANT::from(BSTR::from("open")), &VARIANT::from(SW_SHOWNORMAL.0)).is_ok()
     }
 }
 /// Open a file with the program that changes such files.
@@ -287,7 +326,7 @@ pub fn allow_foreground() {
 pub fn foreground(w: HWND) {
     unsafe {
         // Windows grants the right to do so to whoever sent the last input. While some games run it takes no input from
-        // programs; then only the way Alt+Tab goes is open.
+        // programs; then a temporary hotkey or the way Alt+Tab goes can still bring us forward.
         let nothing = [INPUT { r#type: INPUT_MOUSE, ..Default::default() }];
         if SendInput(&nothing, size_of::<INPUT>() as i32) == 1 && SetForegroundWindow(w).as_bool() {
             return;

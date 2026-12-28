@@ -360,7 +360,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     deaf: win_key && !fullscreen && !mask_key(),
                     fullscreen,
                 };
-                let v = STATE.with_borrow_mut(|(m, post)| {
+                let (v, deliver) = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
                     let v = VIRTUAL_KEY(k.vkCode as u16);
                     if v == VK_SNAPSHOT || down && v == VK_S && held(VK_SHIFT) && (held(VK_LWIN) || held(VK_RWIN)) {
@@ -378,18 +378,23 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     if v.key == Some(Key::Native(VK_S.0, true)) {
                         SNIP.store(GetTickCount64(), Relaxed);
                     }
-                    if v.mask {
-                        mask_key();
-                    }
-                    if let (Some(key), Some(p)) = (v.key, post.as_ref()) {
+                    let deliver = if let (Some(key), Some(p)) = (v.key, post.as_ref()) {
                         // Before the shell gets to it, so the next key already goes to the switcher.
                         if matches!(key, Key::Switch(_)) {
                             SWITCHING.store(true, Relaxed);
                         }
-                        p(key);
-                    }
-                    v
+                        Some((key, p.clone()))
+                    } else {
+                        None
+                    };
+                    (v, deliver)
                 });
+                if v.mask {
+                    mask_key();
+                }
+                if let Some((key, p)) = deliver {
+                    p(key);
+                }
                 if v.swallow {
                     return LRESULT(1);
                 }
