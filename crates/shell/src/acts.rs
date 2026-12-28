@@ -382,6 +382,14 @@ impl App {
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
             }
+            Act::AdminAutostart(on) => {
+                if let Err(e) = crate::install::set_admin_autostart(on) {
+                    self.say(tr("That did not work"), &e.message());
+                }
+                self.st.admin_autostart = crate::install::admin_autostart();
+                self.st.autostart = crate::install::autostart();
+                self.dirty |= topic::VIEW;
+            }
             Act::Claude(to) => {
                 let done = if to == Claude::Code { crate::install::claude_setup() } else { crate::install::claude_undo() };
                 match &done {

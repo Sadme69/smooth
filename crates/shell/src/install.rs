@@ -23,6 +23,7 @@ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's switch for it.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Smooth";
+const ADMIN_TASK: &str = "SmoothAdmin";
 
 fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
@@ -43,6 +44,52 @@ pub fn set_autostart(on: bool) -> Done {
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
         Ok(())
     }
+}
+
+pub fn admin_autostart() -> bool {
+    Command::new("schtasks").args(["/query", "/tn", ADMIN_TASK]).creation_flags(CREATE_NO_WINDOW.0).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+fn run_schtasks(args: &str) -> Done {
+    let direct = Command::new("schtasks").raw_arg(args).creation_flags(CREATE_NO_WINDOW.0).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    if direct {
+        return Ok(());
+    }
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    let params = HSTRING::from(args);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: w!("runas"),
+        lpFile: w!("schtasks.exe"),
+        lpParameters: windows::core::PCWSTR(params.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    unsafe {
+        ShellExecuteExW(&mut info)?;
+        if !info.hProcess.is_invalid() {
+            WaitForSingleObject(info.hProcess, INFINITE);
+            let _ = CloseHandle(info.hProcess);
+        }
+    }
+    Ok(())
+}
+
+pub fn set_admin_autostart(on: bool) -> Done {
+    if on {
+        let _ = set_autostart(false);
+        let args = format!("/create /tn {ADMIN_TASK} /tr \"\\\"{}\\\"\" /sc onlogon /rl highest /f", exe().display());
+        run_schtasks(&args)?;
+        if !admin_autostart() {
+            return Err(wrong(tr("Could not create the elevated startup task")));
+        }
+    } else if admin_autostart() {
+        run_schtasks(&format!("/delete /tn {ADMIN_TASK} /f"))?;
+    }
+    Ok(())
 }
 
 fn folder(var: &str, rest: &str) -> PathBuf {
@@ -131,6 +178,7 @@ pub fn uninstall() -> Done {
         }
     }
     set_autostart(false)?;
+    let _ = set_admin_autostart(false);
     let _ = std::fs::remove_file(shortcut());
     crate::update::clean_beside(&to);
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);
