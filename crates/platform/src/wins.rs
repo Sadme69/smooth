@@ -569,6 +569,17 @@ pub fn start_open(h: isize) -> bool {
     start_open_any()
 }
 
+/// Switch foreground to Explorer's desktop shell window. This natively dismisses Windows 11 Start
+/// without using `SendInput` or toggling `SC_TASKLIST`.
+pub fn focus_desktop() {
+    unsafe {
+        let desktop = GetShellWindow();
+        if !desktop.is_invalid() {
+            SwitchToThisWindow(desktop, true);
+        }
+    }
+}
+
 /// Windows itself says a full-screen game is running.
 pub fn game_running() -> bool {
     unsafe { SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN) }
@@ -666,6 +677,9 @@ pub fn watch(post: Post<Change>) {
                 Change::Moved
             }
             EVENT_OBJECT_SHOW => {
+                if start_host(id(h)) {
+                    return tell(Change::Foreground);
+                }
                 match class(h).as_str() {
                     "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {}
                     ISLAND if is_bubble(h) => return tell(Change::Bubble(id(h))),

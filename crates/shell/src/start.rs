@@ -149,11 +149,11 @@ impl App {
                 }
                 taskbar::cover();
                 // Taking foreground away from StartMenuExperienceHost natively dismisses Windows Start without
-                // risking an SC_TASKLIST toggle race. Only fall back to SC_TASKLIST on retry if it stays open.
+                // risking an SC_TASKLIST toggle race. On retry, switch through the desktop first, then SC_TASKLIST.
                 if self.theirs.tries >= 2 {
-                    if let Some(our) = self.screen(self.here()).map(|s| s.input) {
-                        win::focus(our);
-                    }
+                    wins::focus_desktop();
+                }
+                if self.theirs.tries >= 4 {
                     self.dismiss_theirs(now);
                 }
                 match (back, self.screen(self.here()).map(|s| s.input)) {
@@ -165,13 +165,17 @@ impl App {
             }
             Turn::Open => {
                 taskbar::cover();
+                if self.theirs.tries >= 2 {
+                    wins::focus_desktop();
+                }
                 if self.panel() != Some(&What::Start) {
                     self.open(What::Start, Some(self.here()), None);
-                } else if let Some(w) = self.shown.panel.as_ref().and_then(|p| self.screen(p.monitor)).map(|s| s.input) {
-                    win::focus(w);
+                } else if let Some(s) = self.shown.panel.as_ref().and_then(|p| self.screen(p.monitor)) {
+                    win::raise(s.show);
+                    win::focus(s.input);
                 }
-                // Only use SC_TASKLIST if taking foreground did not already dismiss Windows Start.
-                if self.theirs.tries >= 2 {
+                // Only use SC_TASKLIST if taking foreground and focus_desktop() did not dismiss Windows Start.
+                if self.theirs.tries >= 4 {
                     self.dismiss_theirs(now);
                 }
                 self.before = back.unwrap_or(0);

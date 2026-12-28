@@ -346,6 +346,31 @@ unsafe fn attach_foreground(w: HWND) -> bool {
     }
 }
 
+/// Use `SwitchToThisWindow` (the Alt+Tab path) to take foreground without `SendInput` or `AttachThreadInput`.
+/// Our own overlay input window carries `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, which causes `SwitchToThisWindow`
+/// to skip it; temporarily clearing those styles lets Windows activate it even when kernel anti-cheat blocks
+/// `SendInput` and AppContainer Start blocks `AttachThreadInput`.
+unsafe fn switch_foreground(w: HWND) {
+    unsafe {
+        let mut p = 0;
+        GetWindowThreadProcessId(w, Some(&mut p));
+        if p == GetCurrentProcessId() {
+            let ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+            let skip = (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize;
+            if ex & skip != 0 {
+                SetWindowLongPtrW(w, GWL_EXSTYLE, ex & !skip);
+                let _ = ShowWindow(w, SW_SHOW);
+                SwitchToThisWindow(w, true);
+                let _ = SetForegroundWindow(w);
+                let _ = BringWindowToTop(w);
+                SetWindowLongPtrW(w, GWL_EXSTYLE, ex);
+                return;
+            }
+        }
+        SwitchToThisWindow(w, true);
+    }
+}
+
 /// Bring a window to the front and give it the keyboard.
 pub fn foreground(w: HWND) {
     unsafe {
@@ -360,7 +385,7 @@ pub fn foreground(w: HWND) {
         }
         allow_foreground();
         if !SetForegroundWindow(w).as_bool() {
-            SwitchToThisWindow(w, true);
+            switch_foreground(w);
         }
     }
 }
