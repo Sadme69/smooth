@@ -555,3 +555,5 @@ km/h = km/h
 10 s = 10 giây
 20 s = 20 giây
 Auto = Tự động
+Starts elevated at sign-in so Win works in anti-cheat games = Khởi chạy với quyền quản trị khi đăng nhập để phím Win hoạt động trong game có chống gian lận
+Could not create the elevated startup task = Không thể tạo tác vụ khởi động với quyền quản trị

@@ -553,3 +553,5 @@ km/h = km/h
 10 s = 10초
 20 s = 20초
 Auto = 자동
+Starts elevated at sign-in so Win works in anti-cheat games = 안티치트 게임에서도 Win 키가 작동하도록 로그인 시 관리자 권한으로 시작합니다
+Could not create the elevated startup task = 관리자 권한 시작 작업을 만들 수 없습니다
