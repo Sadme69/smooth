@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## Unreleased
+
+### Fixed
+
+- The Start menu of Windows no longer flashes or opens over fullscreen games or administrator windows when pressing Win or Ctrl+Esc. When Windows opens its Start menu anyway, Smooth closes it, covers the taskbar, and brings Smooth's Start to the front.
+- CPU and memory numbers on the bar keep updating while a fullscreen game is open.
+- The bar stays visible after pressing Win+D to show the desktop.
+
 ## 0.6.0
 
 ### New
